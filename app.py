@@ -82,14 +82,60 @@ if work.empty:
     st.warning('No records match the selected filters. Change the filters to continue.')
     st.stop()
 
-st.subheader('Visualization 1: Compare categories')
-category_options = [x for x in [type_col, state_col, entity_col, associate_col, location_col] if x]
-if category_options:
-    category = st.selectbox('Group breach reports by', category_options)
-    counts = work[category].fillna('Not reported').astype(str).value_counts().head(20).rename_axis('Category').reset_index(name='Reports')
-    st.plotly_chart(px.bar(counts, x='Category', y='Reports', title='Number of reported breaches'), use_container_width=True)
+st.subheader('Visualization 1: Breach size distribution and "large breach" cutoff')
+valid_sizes = work[work['_affected'].gt(0)] if count_col else work.iloc[0:0]
+if valid_sizes.empty:
+    st.info('An Individuals Affected column with positive values is needed for this chart.')
 else:
-    st.info('No recognized categorical columns available.')
+    percentile = st.slider('Define a "large breach" as at or above this percentile of individuals affected', min_value=50, max_value=99, value=90, step=1, format='%dth percentile',
+                           help='Percentile is calculated across the reports that match the current filters.')
+    sizes = valid_sizes['_affected']
+    threshold = float(np.percentile(sizes, percentile))
+    is_large = sizes >= threshold
+
+    m1, m2, m3 = st.columns(3)
+    m1.metric('Large-breach cutoff', f'{threshold:,.0f} individuals')
+    m2.metric('Large breaches', f'{int(is_large.sum()):,} of {len(sizes):,} reports')
+    m3.metric('Share of all individuals affected', f'{sizes[is_large].sum() / sizes.sum():.1%}')
+
+    # Log-spaced bins (4 per power of ten) because breach sizes are extremely right-skewed.
+    log_sizes = np.log10(sizes)
+    low, high = int(np.floor(log_sizes.min())), int(np.ceil(log_sizes.max()))
+    if high == low:
+        high += 1
+    edges = np.linspace(low, high, (high - low) * 4 + 1)
+    centers, widths = (edges[:-1] + edges[1:]) / 2, np.diff(edges)
+    small_counts, _ = np.histogram(log_sizes[~is_large], bins=edges)
+    large_counts, _ = np.histogram(log_sizes[is_large], bins=edges)
+
+    def short(v):
+        v = float(v)
+        for cutoff, suffix in [(1e9, 'B'), (1e6, 'M'), (1e3, 'K')]:
+            if v >= cutoff:
+                return f'{v / cutoff:,.3g}{suffix}'
+        return f'{v:,.3g}'
+
+    ranges = [f'{short(10 ** a)} to {short(10 ** b)}' for a, b in zip(edges[:-1], edges[1:])]
+    fig = go.Figure()
+    for label, bar_counts, color in [('Below cutoff', small_counts, '#7f9bb5'), (f'Large breach (≥{percentile}th percentile)', large_counts, '#c0392b')]:
+        fig.add_bar(x=centers, y=bar_counts, width=widths, name=label, marker_color=color, customdata=ranges,
+                    hovertemplate='%{customdata} individuals<br>%{y} breaches<extra>' + label + '</extra>')
+    fig.add_vline(x=np.log10(max(threshold, 1)), line_dash='dash', line_color='black',
+                  annotation_text=f'{percentile}th percentile: {threshold:,.0f}', annotation_position='top right')
+    tick_exponents = list(range(low, high + 1))
+    fig.update_layout(barmode='stack', bargap=0.05, title='Number of breaches by number of individuals affected (log scale)',
+                      xaxis=dict(title='Individuals affected (log scale)', tickmode='array', tickvals=tick_exponents, ticktext=[short(10 ** e) for e in tick_exponents]),
+                      yaxis_title='Number of breaches', legend=dict(orientation='h', y=-0.25))
+    st.plotly_chart(fig, use_container_width=True)
+    st.caption('The x-axis is logarithmic: each step right is a tenfold increase in individuals affected. Percentiles are calculated on the reports matching the current filters, so changing a filter can move the cutoff.')
+# st.subheader('Visualization 1: Compare categories')
+# category_options = [x for x in [type_col, state_col, entity_col, associate_col, location_col] if x]
+# if category_options:
+#     category = st.selectbox('Group breach reports by', category_options)
+#     counts = work[category].fillna('Not reported').astype(str).value_counts().head(20).rename_axis('Category').reset_index(name='Reports')
+#     st.plotly_chart(px.bar(counts, x='Category', y='Reports', title='Number of reported breaches'), use_container_width=True)
+# else:
+#     st.info('No recognized categorical columns available.')
 
 st.subheader('Visualization 2: Report counts by state')
 if state_col:
