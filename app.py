@@ -92,21 +92,21 @@ if work.empty:
 #     st.plotly_chart(px.bar(counts, x='Category', y='Reports', title='Number of reported breaches'), use_container_width=True)
 # else:
 #     st.info('No recognized categorical columns available.')
-st.subheader('Visualization 1: Breach size distribution and "large breach" cutoff')
+st.subheader('Visualization 1: Breach size distribution')
 valid_sizes = work[work['_affected'].gt(0)] if count_col else work.iloc[0:0]
 if valid_sizes.empty:
     st.info('An Individuals Affected column with positive values is needed for this chart.')
 else:
-    percentile = st.slider('Define a "large breach" as at or above this percentile of individuals affected', min_value=50, max_value=99, value=90, step=1, key='large_breach_percentile',
+    percentile = st.slider('Define large breach as percentile of people affected', min_value=50, max_value=99, value=90, step=1, key='large_breach_percentile',
                            help='Percentile is calculated across the reports that match the current filters.')
     sizes = valid_sizes['_affected']
     threshold = float(np.percentile(sizes, percentile))
     is_large = sizes >= threshold
 
     m1, m2, m3 = st.columns(3)
-    m1.metric('Large-breach cutoff', f'{threshold:,.0f} individuals')
+    m1.metric('Large-breach cutoff', f'{threshold:,.0f} people')
     m2.metric('Large breaches', f'{int(is_large.sum()):,} of {len(sizes):,} reports')
-    m3.metric('Share of all individuals affected', f'{sizes[is_large].sum() / sizes.sum():.1%}')
+    m3.metric('Share of people affected', f'{sizes[is_large].sum() / sizes.sum():.1%}')
 
     # Log-spaced bins (4 per power of ten) because breach sizes are extremely right-skewed.
     log_sizes = np.log10(sizes)
