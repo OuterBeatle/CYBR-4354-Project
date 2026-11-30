@@ -140,7 +140,3 @@ st.subheader('Explore records')
 st.dataframe(work.drop(columns=[c for c in ['_date','_year','_affected'] if c in work], errors='ignore'), use_container_width=True)
 st.download_button('Download filtered data (CSV)', data=work.drop(columns=[c for c in ['_date','_year','_affected'] if c in work], errors='ignore').to_csv(index=False).encode('utf-8'), file_name='filtered_hhs_breaches.csv', mime='text/csv')
 st.info('For your final project: select the two most relevant interactive features and three visualizations, and explain how they answer your assigned risk management question. Do not infer causal relationships or breach probabilities from report counts.')
-
-st.dataframe(work.drop(columns=[c for c in ['_date','_year','_affected'] if c in work], errors='ignore'), use_container_width=True)
-st.download_button('Download filtered data (CSV)', data=work.drop(columns=[c for c in ['_date','_year','_affected'] if c in work], errors='ignore').to_csv(index=False).encode('utf-8'), file_name='filtered_hhs_breaches.csv', mime='text/csv')
-st.info('For your final project: select the two most relevant interactive features and three visualizations, and explain how they answer your assigned risk management question. Do not infer causal relationships or breach probabilities from report counts.')
