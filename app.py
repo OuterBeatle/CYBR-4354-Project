@@ -91,14 +91,64 @@ if category_options:
 else:
     st.info('No recognized categorical columns available.')
 
-st.subheader('Visualization 2: Trend by submission year')
-if date_col:
-    trend = work.groupby('_year').size().reset_index(name='Reports').sort_values('_year')
-    st.plotly_chart(px.line(trend, x='_year', y='Reports', markers=True, title='Breach reports by submission year', labels={'_year':'Year'}), use_container_width=True)
+st.subheader('Visualization 2: Report counts by state')
+if state_col:
+    state_counts = (
+        work[state_col]
+        .dropna()
+        .astype(str)
+        .str.strip()
+        .str.upper()
+        .value_counts()
+        .rename_axis('State')
+        .reset_index(name='Reports')
+    )
+    if state_counts.empty:
+        st.info('No state values are available for the selected filters.')
+    else:
+        state_map = px.choropleth(
+            state_counts,
+            locations='State',
+            locationmode='USA-states',
+            color='Reports',
+            scope='usa',
+            color_continuous_scale='Reds',
+            labels={'Reports': 'Reports', 'State': 'State'},
+            title='Number of reported breaches by state',
+        )
+        st.plotly_chart(state_map, use_container_width=True)
 else:
-    st.info('A submission date column is needed for this chart.')
+    st.info('A State column is needed for this visualization.')
 
-st.subheader('Visualization 3: Scale of reported breaches')
+st.subheader('Visualization 3: Percentage by breach type')
+if type_col:
+    type_counts = (
+        work[type_col]
+        .fillna('Not reported')
+        .astype(str)
+        .str.strip()
+        .replace('', 'Not reported')
+        .value_counts()
+        .rename_axis('Breach type')
+        .reset_index(name='Reports')
+    )
+    type_counts['Percentage'] = type_counts['Reports'] / type_counts['Reports'].sum() * 100
+    st.plotly_chart(
+        px.pie(
+            type_counts,
+            names='Breach type',
+            values='Reports',
+            title='Percentage of breach reports by type',
+            hover_data={'Percentage': ':.1f'},
+            labels={'Percentage': 'Percentage'},
+            textinfo='percent+label',
+        ),
+        use_container_width=True,
+    )
+else:
+    st.info('A Type of Breach column is needed for this chart.')
+
+st.subheader('Visualization 4: Scale of reported breaches')
 if count_col:
     valid = work[work['_affected'].notna()]
     st.plotly_chart(px.histogram(valid, x='_affected', nbins=30, title='Distribution of individuals affected', labels={'_affected':'Individuals affected'}), use_container_width=True)
