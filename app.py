@@ -168,10 +168,43 @@ if state_col:
 else:
     st.info('A State column is needed for this visualization.')
 
-st.subheader('Visualization 2: Trend by submission year')
-if date_col:
-    trend = work.groupby('_year').size().reset_index(name='Reports').sort_values('_year')
-    st.plotly_chart(px.line(trend, x='_year', y='Reports', markers=True, title='Breach reports by submission year', labels={'_year':'Year'}), use_container_width=True)
+st.subheader('Visualization 3: Share of reports by breach type')
+if type_col:
+    types = work[type_col].fillna('Not reported').astype(str).str.strip()
+    split_types = st.checkbox(
+        'Split combined breach types (a report can count toward several types)',
+        value=False,
+        key='split_breach_types',
+        help='HHS lists some breaches under multiple types, e.g. "Hacking/IT Incident, Unauthorized Access/Disclosure".'
+    )
+    if split_types:
+        types = types.str.split(',').explode().str.strip()
+
+    type_counts = (
+        types.value_counts()
+        .rename_axis('Breach type')
+        .reset_index(name='Reports')
+    )
+    type_counts['Percent'] = type_counts['Reports'] / type_counts['Reports'].sum() * 100
+
+    pie = px.pie(
+        type_counts,
+        names='Breach type',
+        values='Reports',
+        title='Percentage of reports by type of breach',
+        custom_data=['Percent'],
+    )
+    pie.update_traces(
+        textposition='inside',
+        textinfo='percent',
+        hovertemplate='%{label}<br>%{value:,} reports (%{customdata[0]:.1f}%)<extra></extra>',
+    )
+    pie.update_layout(legend=dict(orientation='v', x=1.02, y=0.5))
+    st.plotly_chart(pie, use_container_width=True, key='viz3_breach_type_pie')
+    if split_types:
+        st.caption('Percentages are the share of breach-type mentions, so they can exceed the number of reports when a report lists several types.')
+    else:
+        st.caption('Combined entries (multiple types in one report) appear as their own slices unless you split them above.')
 else:
     st.info('A Type of Breach column is needed for this chart.')
 
