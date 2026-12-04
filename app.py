@@ -1,3 +1,4 @@
+from io import BytesIO
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -12,7 +13,7 @@ FILENAME = 'hhs_breaches.xlsx'  # Change this only if your workbook has a differ
 
 @st.cache_data
 def load_excel(content):
-    return pd.read_excel(content)
+    return pd.read_excel(BytesIO(content))
 
 uploaded = st.sidebar.file_uploader('Optional: upload an Excel workbook', type='xlsx')
 if uploaded:
@@ -55,6 +56,9 @@ if date_col:
 if count_col:
     work['_affected'] = pd.to_numeric(work[count_col].astype(str).str.replace(',','',regex=False), errors='coerce')
 
+# ---------------------------------------------------------------------------
+# Interactive filters (sidebar)
+# ---------------------------------------------------------------------------
 st.sidebar.header('Interactive filters')
 if date_col:
     years = sorted(work['_year'].dropna().astype(int).unique().tolist())
@@ -62,13 +66,31 @@ if date_col:
     work = work[work['_year'].isin(chosen_years)]
 else:
     st.sidebar.warning('No Breach Submission Date column found; year filter unavailable.')
-for column, label in [(state_col,'State'), (type_col,'Breach type'), (entity_col,'Covered entity type'), (associate_col,'Business associate'), (location_col,'Information location')]:
+
+# Option lists below are built from the year-filtered data, so each dropdown keeps a
+# stable list no matter how the other filters are set.
+option_source = work
+
+# Filter by breach type (multiselect; every type is selected by default).
+if type_col:
+    type_options = sorted(option_source[type_col].dropna().astype(str).unique().tolist())
+    chosen_types = st.sidebar.multiselect('Breach type', type_options, default=type_options)
+    if len(chosen_types) < len(type_options):
+        work = work[work[type_col].astype(str).isin(chosen_types)]
+else:
+    st.sidebar.warning('No Type of Breach column found; breach type filter unavailable.')
+
+# Dropdown filters (single choice, "All" = no filter).
+for column, label in [(state_col, 'State'), (entity_col, 'Covered entity type'), (associate_col, 'Business associate'), (location_col, 'Information location')]:
     if column:
-        options = sorted(work[column].dropna().astype(str).unique().tolist())
-        if len(options) <= 150:
-            selected = st.sidebar.multiselect(label, options)
-            if selected:
-                work = work[work[column].astype(str).isin(selected)]
+        options = sorted(option_source[column].dropna().astype(str).unique().tolist())
+        if 0 < len(options) <= 150:
+            selected = st.sidebar.selectbox(label, ['All'] + options)
+            if selected != 'All':
+                work = work[work[column].astype(str) == selected]
+        else:
+            st.sidebar.caption(f'{label} dropdown hidden: it has more than 150 distinct values.')
+
 if count_col:
     maximum = int(max(0, work['_affected'].max())) if work['_affected'].notna().any() else 0
     minimum = st.sidebar.number_input('Minimum individuals affected', min_value=0, max_value=maximum, value=0, step=500)
@@ -208,14 +230,125 @@ if type_col:
 else:
     st.info('A Type of Breach column is needed for this chart.')
 
-st.subheader('Visualization 4: Scale of reported breaches')
-if count_col:
-    valid = work[work['_affected'].notna()]
-    st.plotly_chart(px.histogram(valid, x='_affected', nbins=30, title='Distribution of individuals affected', labels={'_affected':'Individuals affected'}), use_container_width=True)
+st.subheader('Visualization 4: Geographic view of individuals affected')
+if state_col and count_col:
+    geo = work[work['_affected'].notna() & work[state_col].notna()].copy()
+    geo['State'] = geo[state_col].astype(str).str.strip().str.upper()
+    metric_choice = st.radio('Map metric', ['Total individuals affected', 'Median breach size', 'Largest single breach'],
+                             horizontal=True, key='geo_metric')
+    agg_func = {'Total individuals affected': 'sum', 'Median breach size': 'median', 'Largest single breach': 'max'}[metric_choice]
+    use_log = st.checkbox('Log color scale (a few very large breaches would otherwise wash out the map)', value=True, key='geo_log')
+    if geo.empty:
+        st.info('No state and individuals-affected values are available for the selected filters.')
+    else:
+        by_state = geo.groupby('State').agg(Value=('_affected', agg_func), Reports=('_affected', 'size')).reset_index()
+        by_state['Color'] = np.log10(by_state['Value'].clip(lower=1)) if use_log else by_state['Value']
+        geo_map = px.choropleth(
+            by_state,
+            locations='State',
+            locationmode='USA-states',
+            color='Color',
+            scope='usa',
+            color_continuous_scale='Oranges',
+            hover_data={'Value': ':,.0f', 'Reports': ':,', 'Color': False},
+            labels={'Value': metric_choice, 'Reports': 'Reports'},
+            title=f'{metric_choice} by state',
+        )
+        if use_log:
+            lo, hi = int(np.floor(by_state['Color'].min())), int(np.ceil(by_state['Color'].max()))
+            if hi == lo:
+                hi += 1
+            ticks = list(range(lo, hi + 1))
+            geo_map.update_layout(coloraxis_colorbar=dict(title=metric_choice, tickmode='array', tickvals=ticks,
+                                                          ticktext=[f'{10 ** t:,.0f}' for t in ticks]))
+        else:
+            geo_map.update_layout(coloraxis_colorbar=dict(title=metric_choice))
+        st.plotly_chart(geo_map, use_container_width=True, key='viz4_geo_map')
+        st.caption('Calculated across the reports matching the current filters. Individuals affected is summed across reports, not unique people. States with no matching reports are left blank.')
 else:
-    st.info('An Individuals Affected column is needed for this chart.')
+    st.info('A State column and an Individuals Affected column are needed for this map.')
 
-st.subheader('Explore records')
-st.dataframe(work.drop(columns=[c for c in ['_date','_year','_affected'] if c in work], errors='ignore'), use_container_width=True)
-st.download_button('Download filtered data (CSV)', data=work.drop(columns=[c for c in ['_date','_year','_affected'] if c in work], errors='ignore').to_csv(index=False).encode('utf-8'), file_name='filtered_hhs_breaches.csv', mime='text/csv')
+# ---------------------------------------------------------------------------
+# Comparison tool
+# ---------------------------------------------------------------------------
+st.subheader('Comparison tool')
+st.caption('Pick a category and two of its values to compare side by side. It uses the records that match the sidebar filters, so a sidebar filter on the same category limits which values appear here.')
+compare_dims = {label: col for label, col in [('State', state_col), ('Breach type', type_col), ('Covered entity type', entity_col), ('Business associate', associate_col)] if col}
+if date_col:
+    compare_dims['Submission year'] = '_year'
+if not compare_dims:
+    st.info('No recognized categorical columns available for comparison.')
+else:
+    dim_label = st.selectbox('Compare by', list(compare_dims))
+    dim_col = compare_dims[dim_label]
+    cmp = work.copy()
+    raw = cmp[dim_col].dropna()
+    if dim_col == '_year':
+        raw = raw.astype(int)
+    cmp['_group'] = raw.astype(str)
+    group_options = cmp['_group'].value_counts().index.tolist()  # most common first
+    if dim_col == '_year':
+        group_options = sorted(group_options)
+    if len(group_options) < 2:
+        st.info(f'The filtered data has fewer than two {dim_label.lower()} values to compare. Loosen the sidebar filters.')
+    else:
+        left, right = st.columns(2)
+        group_a = left.selectbox('Group A', group_options, index=0)
+        group_b = right.selectbox('Group B', group_options, index=1)
+        if group_a == group_b:
+            st.warning('Pick two different values to compare.')
+        else:
+            def summarize(g):
+                out = {'Reports': len(g), 'Share of matching reports': len(g) / len(work)}
+                if count_col:
+                    out['Individuals affected (sum)'] = g['_affected'].sum()
+                    out['Median breach size'] = g['_affected'].median()
+                    out['Largest single breach'] = g['_affected'].max()
+                return out
+
+            def fmt(key, value):
+                if pd.isna(value):
+                    return '—'
+                return f'{value:.1%}' if key.startswith('Share') else f'{value:,.0f}'
+
+            stats_a = summarize(cmp[cmp['_group'] == group_a])
+            stats_b = summarize(cmp[cmp['_group'] == group_b])
+            rows = []
+            for key in stats_a:
+                va, vb = stats_a[key], stats_b[key]
+                ratio = '—' if pd.isna(va) or pd.isna(vb) or va == 0 else f'{vb / va:.2f}×'
+                rows.append({'Metric': key, group_a: fmt(key, va), group_b: fmt(key, vb), 'B ÷ A': ratio})
+            st.table(pd.DataFrame(rows).set_index('Metric'))
+
+            if date_col and dim_col != '_year':
+                both = cmp[cmp['_group'].isin([group_a, group_b]) & cmp['_year'].notna()]
+                yearly = both.groupby(['_year', '_group']).size().reset_index(name='Reports')
+                yearly['_year'] = yearly['_year'].astype(int)
+                trend_fig = px.line(yearly, x='_year', y='Reports', color='_group', markers=True,
+                                    labels={'_year': 'Year', '_group': dim_label},
+                                    title=f'Reports per submission year: {group_a} vs {group_b}')
+                trend_fig.update_xaxes(dtick=1)
+                st.plotly_chart(trend_fig, use_container_width=True, key='compare_trend')
+            st.caption('Individuals affected is a sum across reports, not necessarily unique people. B ÷ A shows how many times larger Group B is than Group A.')
+
+# ---------------------------------------------------------------------------
+# Sortable data table
+# ---------------------------------------------------------------------------
+st.subheader('Explore records (sortable data table)')
+display_cols = [c for c in work.columns if c not in ('_date', '_year', '_affected')]
+sort_keys = {c: k for c, k in [(count_col, '_affected'), (date_col, '_date')] if c}  # sort numbers and dates as numbers and dates
+s1, s2, s3 = st.columns([2, 1, 1])
+sort_by = s1.selectbox('Sort by', display_cols, index=display_cols.index(count_col) if count_col else 0)
+order = s2.radio('Order', ['Descending', 'Ascending'], horizontal=True)
+rows_to_show = s3.number_input('Rows to show', min_value=1, max_value=len(work), value=min(100, len(work)), step=10)
+ordered = work.sort_values(
+    sort_keys.get(sort_by, sort_by),
+    ascending=(order == 'Ascending'),
+    na_position='last',
+    key=lambda s: s.astype(str).where(s.notna()) if s.dtype == object else s,
+)
+shown = ordered.head(int(rows_to_show))[display_cols]
+st.dataframe(shown, use_container_width=True)
+st.caption(f'Showing {len(shown):,} of {len(ordered):,} matching reports, sorted by {sort_by} ({order.lower()}). You can also click any column header in the table to re-sort the rows shown.')
+st.download_button('Download filtered data (CSV)', data=ordered[display_cols].to_csv(index=False).encode('utf-8'), file_name='filtered_hhs_breaches.csv', mime='text/csv')
 st.info('For your final project: select the two most relevant interactive features and three visualizations, and explain how they answer your assigned risk management question. Do not infer causal relationships or breach probabilities from report counts.')
